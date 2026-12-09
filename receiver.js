@@ -25,8 +25,6 @@
  *        rtt : 폰과의 왕복 시간(ms)
  *        t   : 재생 위치(초)
  *        w   : 재생할 데이터가 없어 멈춘 횟수 (원인 분석용)
- *        b   : 재생 위치 뒤로 받아 둔 소리의 길이(초). 모르면 -1 (원인 분석용. 스피커가 늦어질 때
- *              받은 소리가 모자란 건지, 받아 두고도 늦게 내는 건지 구분한다)
  *
  * Cast 오디오 기기의 재생 위치(currentTime)는 FLAC 프레임 단위(약 100ms)로 계단처럼 올라간다.
  * 그래서 위치가 막 바뀐 직후에 잰 값만 정확하고, 그 사이에 잰 값은 바뀐 뒤 지난 시간만큼
@@ -66,12 +64,6 @@
     return player && player.getMediaElement ? player.getMediaElement() : null;
   }
 
-  // 재생 위치 뒤로 받아 둔 소리의 길이(초)
-  function bufferedAhead(el) {
-    const ranges = el.buffered;
-    return ranges && ranges.length ? ranges.end(ranges.length - 1) - el.currentTime : -1;
-  }
-
   // ---------------------------------------------------------------------------
   // 폰 시계 동기화 + 싱크 정보 조회 + 오차 보고
   // ---------------------------------------------------------------------------
@@ -102,8 +94,7 @@
         '&j=' + (sorted[sorted.length - 1] - sorted[0]).toFixed(1) +
         '&rtt=' + clockOffsetMs().rtt.toFixed(1) +
         '&t=' + el.currentTime.toFixed(2) +
-        '&w=' + waitingCount +
-        '&b=' + bufferedAhead(el).toFixed(2);
+        '&w=' + waitingCount;
     }
 
     let start = performance.now();
