@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!--
+  AudioMirroring 커스텀 Cast Web Receiver (그룹 싱크 버전)
+
+  역할:
+   - 폰이 보내는 오디오 스트림(/audio)을 그대로 재생
+   - 폰의 /sync 를 주기적으로 조회해, 폰이 지정한 "캡처 후 재생까지의 지연"을
+     재생 속도 미세 조정으로 맞춤 → 다른 프로토콜(AirPlay) 스피커와 같은 시각에 소리가 남
+   - 폰이 지연을 지정하지 않으면(Cast 단독) 아무것도 조정하지 않음
+-->
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>AudioMirroring Receiver</title>
+  <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; background: #000; }
+    cast-media-player { --background-color: #000; }
+  </style>
+</head>
+<body>
+  <cast-media-player></cast-media-player>
+  <script src="receiver.js"></script>
+</body>
+</html>
