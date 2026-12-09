@@ -17,11 +17,11 @@
  * 동작:
  *   1) /sync 왕복 시간으로 폰 시계와 이 기기 시계의 차이를 구한다
  *   2) 지금 나오는 소리가 캡처 후 얼마나 지났는지 계산해 delay 와 비교한다
- *   3) 최근 측정값 중 작은 쪽 값을 다음 /sync 요청의 query 로 폰에 알린다
+ *   3) 최근 측정값의 중앙값을 다음 /sync 요청의 query 로 폰에 알린다
  *        st  : 'ok' 또는 측정하지 않는 이유
  *        e   : 오차(ms). +면 이 스피커가 늦다
  *        q   : 오차를 잴 때 쓴 응답의 serial
- *        j   : 작은 쪽 측정값 3개의 흔들림(ms)
+ *        j   : 측정값의 흔들림(최대 - 최소, ms)
  *        rtt : 폰과의 왕복 시간(ms)
  *        t   : 재생 위치(초)
  *        w   : 재생할 데이터가 없어 멈춘 횟수 (원인 분석용)
@@ -29,7 +29,7 @@
  *
  * Cast 오디오 기기의 재생 위치(currentTime)는 FLAC 프레임 단위(약 100ms)로 계단처럼 올라간다.
  * 그래서 위치가 막 바뀐 직후에 잰 값만 정확하고, 그 사이에 잰 값은 바뀐 뒤 지난 시간만큼
- * "늦다"고 나온다. 측정 시점을 조금씩 흩어 놓고 가장 작은 쪽 값을 고르는 이유다.
+ * "늦다"고 나온다. 측정할 때마다 위치가 바뀌는 순간을 짧은 간격으로 지켜봤다가 그때 재는 이유다.
  */
 
 (function () {
@@ -41,10 +41,12 @@
   const MIN_CLOCK_SAMPLES = 5;    // 이만큼 모이기 전에는 측정하지 않는다
   const MAX_CLOCK_SAMPLES = 30;   // 최근 N개 중 왕복이 가장 짧은 샘플을 믿는다
 
-  const MEASURE_MS = 100;         // 오차 측정 주기 (±MEASURE_SPREAD_MS 로 흩는다)
-  const MEASURE_SPREAD_MS = 20;
-  const MIN_ERROR_SAMPLES = 15;   // 이만큼 모이기 전에는 오차를 알리지 않는다
-  const MAX_ERROR_SAMPLES = 20;   // 최근 N개 중 두 번째로 작은 값을 알린다
+  const MEASURE_MS = 250;         // 오차 측정 주기
+  const WATCH_MS = 5;             // 재생 위치가 바뀌는 순간을 지켜보는 간격
+  const WATCH_LIMIT_MS = 300;     // 이 안에 위치가 안 바뀌면 이번 측정은 건너뛴다
+  const MAX_WATCH_GAP_MS = 12;    // 지켜보던 타이머가 이보다 늦게 깨면 그 값은 버린다
+  const MIN_ERROR_SAMPLES = 3;    // 이만큼 모이기 전에는 오차를 알리지 않는다
+  const MAX_ERROR_SAMPLES = 5;    // 최근 N개의 중앙값을 알린다
 
   const context = cast.framework.CastReceiverContext.getInstance();
   const playerManager = context.getPlayerManager();
@@ -87,11 +89,10 @@
     const el = mediaElement();
     let url = origin + '/sync?st=' + status;
     if (status === 'ok' && el && errorSamples.length >= MIN_ERROR_SAMPLES) {
-      // 가장 작은 값 하나는 튄 값일 수 있어 두 번째로 작은 값을 쓴다
       const sorted = errorSamples.slice().sort((a, b) => a - b);
-      url += '&e=' + sorted[1].toFixed(1) +
+      url += '&e=' + sorted[sorted.length >> 1].toFixed(1) +
         '&q=' + sync.serial +
-        '&j=' + (sorted[2] - sorted[0]).toFixed(1) +
+        '&j=' + (sorted[sorted.length - 1] - sorted[0]).toFixed(1) +
         '&rtt=' + clockOffsetMs().rtt.toFixed(1) +
         '&t=' + el.currentTime.toFixed(2) +
         '&w=' + waitingCount +
@@ -148,7 +149,6 @@
   }
 
   function measure() {
-    setTimeout(measure, MEASURE_MS + (Math.random() * 2 - 1) * MEASURE_SPREAD_MS);
     const el = mediaElement();
     if (el && el !== watchedElement) {
       watchedElement = el;
@@ -158,15 +158,31 @@
     if (reason) {
       status = reason;
       errorSamples = [];
+      setTimeout(measure, MEASURE_MS);
       return;
     }
     status = 'ok';
+    const nowMs = performance.now();
+    watch(el, el.currentTime, nowMs, nowMs);
+  }
 
-    const phoneNowMs = performance.now() + clockOffsetMs().offset;
-    // 지금 나오는 소리가 폰에서 캡처된 시각
-    const capturedMs = sync.captureMs + (el.currentTime * 1000 - sync.mediaMs);
-    errorSamples.push((phoneNowMs - capturedMs) - sync.delayMs);
-    if (errorSamples.length > MAX_ERROR_SAMPLES) errorSamples.shift();
+  // 재생 위치가 position 에서 바뀌는 순간을 기다렸다가 오차를 잰다
+  function watch(el, position, startMs, lastMs) {
+    const nowMs = performance.now();
+    if (el.currentTime === position) {
+      if (nowMs - startMs < WATCH_LIMIT_MS) {
+        setTimeout(() => watch(el, position, startMs, nowMs), WATCH_MS);
+        return;
+      }
+      errorSamples = [];  // 재생이 멈춰 있다: 전에 잰 값도 더는 맞지 않는다
+    } else if (nowMs - lastMs <= MAX_WATCH_GAP_MS && !idleReason(el)) {
+      const phoneNowMs = nowMs + clockOffsetMs().offset;
+      // 지금 나오는 소리가 폰에서 캡처된 시각
+      const capturedMs = sync.captureMs + (el.currentTime * 1000 - sync.mediaMs);
+      errorSamples.push((phoneNowMs - capturedMs) - sync.delayMs);
+      if (errorSamples.length > MAX_ERROR_SAMPLES) errorSamples.shift();
+    }
+    setTimeout(measure, MEASURE_MS);
   }
 
   // ---------------------------------------------------------------------------
