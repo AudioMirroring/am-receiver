@@ -7,12 +7,15 @@
  * 리시버는 재생에 손대지 않는다(재생 속도를 바꾸면 Cast 오디오 기기에서 재생이 끊긴다).
  *
  * 폰의 GET /sync 응답:
- *   { nowUs, mediaUs, captureUs, serial, delayUs }
+ *   { nowUs, mediaUs, captureUs, serial, delayUs, track }
  *   - nowUs     : 응답 시점의 폰 시계
  *   - mediaUs   : 스트림의 어느 재생 위치가
  *   - captureUs : 폰 시계로 언제 캡처된 소리인지
  *   - serial    : 폰이 이 스트림을 보정한 횟수. 어느 기준으로 잰 오차인지 폰이 구분하는 데 쓴다
  *   - delayUs   : 캡처 후 재생까지 지켜야 할 지연. 음수면 맞추지 않는다(Cast 단독 재생)
+ *   - track     : { title, artist, album, art } 스트림을 다시 시작하지 않고 바뀐 곡. 없을 수 있다
+ *                 (그룹 재생 중에는 곡이 바뀌어도 폰이 스트림을 이어 보낸다: 다시 시작하면 맞춰 둔
+ *                 싱크가 몇 초 동안 틀어진다)
  *
  * 동작:
  *   1) /sync 왕복 시간으로 폰 시계와 이 기기 시계의 차이를 구한다
@@ -25,6 +28,8 @@
  *        rtt : 폰과의 왕복 시간(ms)
  *        t   : 재생 위치(초)
  *        w   : 재생할 데이터가 없어 멈춘 횟수 (원인 분석용)
+ *        r   : 재생 속도 (원인 분석용: 이 리시버는 바꾸지 않는다)
+ *        g   : 지난 보고 이후 타이머가 가장 늦게 깬 정도(ms). 크면 기기가 바쁘다 (원인 분석용)
  *
  * Cast 오디오 기기의 재생 위치(currentTime)는 FLAC 프레임 단위(약 100ms)로 계단처럼 올라간다.
  * 그래서 위치가 막 바뀐 직후에 잰 값만 정확하고, 그 사이에 잰 값은 바뀐 뒤 지난 시간만큼
@@ -58,6 +63,8 @@
   let pollTimer = null;
   let watchedElement = null;
   let waitingCount = 0;   // 재생할 데이터가 없어 멈춘 횟수
+  let maxTimerLagMs = 0;  // 지난 보고 이후 타이머가 가장 늦게 깬 정도
+  let shownTrack = null;  // 마지막으로 화면에 반영한 /sync 의 track
 
   function mediaElement() {
     const player = document.querySelector('cast-media-player');
@@ -94,7 +101,10 @@
         '&j=' + (sorted[sorted.length - 1] - sorted[0]).toFixed(1) +
         '&rtt=' + clockOffsetMs().rtt.toFixed(1) +
         '&t=' + el.currentTime.toFixed(2) +
-        '&w=' + waitingCount;
+        '&w=' + waitingCount +
+        '&r=' + el.playbackRate.toFixed(2) +
+        '&g=' + maxTimerLagMs.toFixed(0);
+      maxTimerLagMs = 0;
     }
 
     let start = performance.now();
@@ -123,6 +133,7 @@
           serial: json.serial,
           delayMs: json.mediaUs >= 0 ? json.delayUs / 1000 : -1,
         };
+        if (json.track) showTrack(json.track);
       })
       .catch(() => {
         // /sync 가 없는 폰(구버전)이거나 일시적 실패: 측정 없이 그냥 재생한다
@@ -131,6 +142,26 @@
         new Image().src = origin + '/sync?st=fetchfail&t=' + Date.now();
       })
       .then(() => schedulePoll(nextPollDelay()));
+  }
+
+  // 스트림은 그대로 두고 곡 정보만 바꾼다
+  function showTrack(track) {
+    const key = JSON.stringify(track);
+    if (key === shownTrack) return;
+    shownTrack = key;
+    try {
+      const info = playerManager.getMediaInformation();
+      if (!info) return;
+      const metadata = new cast.framework.messages.MusicTrackMediaMetadata();
+      metadata.title = track.title;
+      if (track.artist) metadata.artist = track.artist;
+      if (track.album) metadata.albumName = track.album;
+      if (track.art) metadata.images = [new cast.framework.messages.Image(track.art)];
+      info.metadata = metadata;
+      playerManager.setMediaInformation(info, true);
+    } catch (e) {
+      console.error('[AM-Receiver] track info not shown', e);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -167,6 +198,7 @@
   // 재생 위치가 position 에서 바뀌는 순간을 기다렸다가 오차를 잰다
   function watch(el, position, startMs, lastMs) {
     const nowMs = performance.now();
+    if (lastMs !== startMs) maxTimerLagMs = Math.max(maxTimerLagMs, nowMs - lastMs - WATCH_MS);
     if (el.currentTime === position) {
       if (nowMs - startMs < WATCH_LIMIT_MS) {
         setTimeout(() => watch(el, position, startMs, nowMs), WATCH_MS);
@@ -196,6 +228,7 @@
         origin = newOrigin;
         sync = null;
         errorSamples = [];
+        shownTrack = null;
         schedulePoll(0);
       } catch (e) {
         console.error('[AM-Receiver] LOAD without a usable URL', e);
